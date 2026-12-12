@@ -1,0 +1,167 @@
+{
+  "id": "airthings-air-quality",
+  "name": "Airthings Air Quality",
+  "version": "1.0.0",
+  "description": "Shows radon, CO₂, VOC, temperature, humidity and mold risk from Airthings monitors (Wave Plus, Wave Mini and others), rated good/fair/poor, with a shared 'poor air somewhere' state for conditions. Reads the official Airthings Consumer API through a small relay on the Pi.",
+  "author": "airthings-air-quality",
+  "license": "MIT",
+  "minAppVersion": "1.16.0",
+  "moduleType": "airthings-air-quality",
+  "category": "Personal",
+  "icon": "Wind",
+  "defaultConfig": {
+    "title": "",
+    "showTitle": true,
+    "readings": ["radonShortTermAvg", "co2", "voc", "temp", "humidity", "mold"],
+    "hiddenNames": "",
+    "onlyProblems": false,
+    "showAge": true,
+    "showBattery": true,
+    "compact": false
+  },
+  "defaultSize": {
+    "w": 560,
+    "h": 540
+  },
+  "defaultStyle": {
+    "padding": 18,
+    "backgroundColor": "rgba(0, 0, 0, 0.45)"
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "title": {
+        "type": "string",
+        "title": "Title",
+        "description": "Empty = \"Indoor air\"",
+        "ui:widget": "text",
+        "ui:placeholder": "Indoor air",
+        "ui:group": "Content"
+      },
+      "showTitle": {
+        "type": "boolean",
+        "title": "Show title",
+        "ui:widget": "toggle",
+        "ui:group": "Content"
+      },
+      "onlyProblems": {
+        "type": "boolean",
+        "title": "Show only rooms with fair or poor air",
+        "description": "The status line is always shown.",
+        "ui:widget": "toggle",
+        "ui:group": "Content"
+      },
+      "readings": {
+        "type": "array",
+        "title": "Readings",
+        "description": "Shown where the device measures it. The Wave Mini has no radon or CO₂ sensor.",
+        "ui:widget": "multiselect",
+        "items": { "type": "string" },
+        "enum": ["radonShortTermAvg", "co2", "voc", "pm25", "pm1", "temp", "humidity", "pressure", "mold"],
+        "enumLabels": ["Radon", "CO₂", "VOC", "PM2.5", "PM1", "Temperature", "Humidity", "Pressure", "Mold risk"],
+        "ui:group": "Devices"
+      },
+      "hiddenNames": {
+        "type": "string",
+        "title": "Hide devices",
+        "description": "Names exactly as in the Airthings app (or serial numbers), one per line or comma-separated",
+        "ui:widget": "textarea",
+        "ui:group": "Devices"
+      },
+      "showAge": {
+        "type": "boolean",
+        "title": "Show age of each reading",
+        "description": "Without an Airthings Hub, readings only update when the phone app syncs",
+        "ui:widget": "toggle",
+        "ui:group": "Appearance"
+      },
+      "showBattery": {
+        "type": "boolean",
+        "title": "Show low battery warning",
+        "ui:widget": "toggle",
+        "ui:group": "Appearance"
+      },
+      "compact": {
+        "type": "boolean",
+        "title": "Compact layout",
+        "ui:widget": "toggle",
+        "ui:group": "Appearance"
+      }
+    }
+  },
+  "settingsSchema": {
+    "type": "object",
+    "properties": {
+      "relayUrl": {
+        "type": "string",
+        "title": "Relay URL",
+        "description": "Address of airthings-relay on the hub. Default: http://127.0.0.1:8788",
+        "ui:widget": "text",
+        "ui:placeholder": "http://127.0.0.1:8788",
+        "default": "http://127.0.0.1:8788"
+      },
+      "pollSeconds": {
+        "type": "number",
+        "title": "Refresh every (seconds)",
+        "description": "Airthings allows about 120 calls per hour",
+        "minimum": 60,
+        "maximum": 1800,
+        "ui:widget": "slider",
+        "ui:step": 30,
+        "default": 300
+      },
+      "staleMinutes": {
+        "type": "number",
+        "title": "Warn when readings are older than (minutes)",
+        "minimum": 15,
+        "maximum": 1440,
+        "ui:widget": "slider",
+        "ui:step": 15,
+        "default": 180
+      }
+    }
+  },
+  "secrets": [
+    {
+      "key": "client_id",
+      "label": "Airthings Client ID",
+      "description": "Create an API client at consumer-api-doc.airthings.com/dashboard (sign in with your Airthings account).",
+      "required": true,
+      "placeholder": "Paste the Client ID"
+    },
+    {
+      "key": "client_secret",
+      "label": "Airthings Client Secret",
+      "description": "Shown next to the Client ID when you create the API client.",
+      "required": true,
+      "placeholder": "Paste the Client Secret"
+    }
+  ],
+  "allowedDomains": [
+    "127.0.0.1",
+    "localhost"
+  ],
+  "permissions": [
+    "network",
+    "secrets",
+    "localNetwork"
+  ],
+  "translations": {
+    "en-US": "translations/en-US.json",
+    "da-DK": "translations/da-DK.json"
+  },
+  "providesState": [
+    { "key": "status", "label": "Overall air quality", "sampleValues": ["good", "fair", "poor", "problem"] },
+    { "key": "any_poor", "label": "Poor air somewhere", "sampleValues": ["true", "false"] },
+    { "key": "poor_count", "label": "Rooms with poor air", "sampleValues": ["0", "1", "2"] },
+    { "key": "poor_names", "label": "Names of rooms with poor air" },
+    { "key": "any_stale", "label": "A device has not synced recently", "sampleValues": ["true", "false"] },
+    { "key": "latest", "label": "Time of newest reading (ISO)" }
+  ],
+  "exports": {
+    "component": "default",
+    "stateProvider": "StateProvider"
+  },
+  "dataRequirements": [],
+  "prefetchUrl": null
+}

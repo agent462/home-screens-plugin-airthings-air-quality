@@ -1,0 +1,28 @@
+[Unit]
+Description=Airthings relay for Home Screens (air quality)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=-/etc/airthings-relay.env
+ExecStart=/usr/bin/env node /opt/airthings-relay/airthings-relay.mjs
+Restart=always
+RestartSec=5
+
+# Runs as a throwaway unprivileged user with a read-only system.
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+# AF_UNIX for name lookups via systemd-resolved
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target
