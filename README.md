@@ -50,7 +50,7 @@ You should see your devices and a `sensors` list with readings.
 
 ## 3. Install the plugin
 
-In the Home Screens editor, open **Plugins → Browse → Install from file…** and choose `airthings-air-quality-<version>.tar.gz`. Download the latest `.tar.gz` from the [Releases page](https://github.com/aoedk/home-screens-plugin-airthings-air-quality/releases/latest).
+In the Home Screens editor, open **Plugins → Browse → Install from file…** and choose `plugin.tar.gz`. Download the latest `plugin.tar.gz` from the [Releases page](https://github.com/aoedk/home-screens-plugin-airthings-air-quality/releases/latest).
 
 1. Paste the Client ID and Client Secret into the plugin's **Secrets**.
 2. Drag the **Airthings Air Quality** module onto a screen.
@@ -125,7 +125,7 @@ mkdir -p pkg/airthings-air-quality/dist
 cp manifest.json pkg/airthings-air-quality/
 cp -r translations pkg/airthings-air-quality/
 cp dist/bundle.js pkg/airthings-air-quality/dist/
-tar -czf airthings-air-quality-1.0.0.tar.gz -C pkg airthings-air-quality
+tar -czf plugin.tar.gz -C pkg airthings-air-quality
 ```
 
 ## License

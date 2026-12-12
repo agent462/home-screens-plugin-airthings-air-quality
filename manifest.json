@@ -1,11 +1,11 @@
 {
   "id": "airthings-air-quality",
   "name": "Airthings Air Quality",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Shows radon, CO₂, VOC, temperature, humidity and mold risk from Airthings monitors (Wave Plus, Wave Mini and others), rated good/fair/poor, with a shared 'poor air somewhere' state for conditions. Reads the official Airthings Consumer API through a small relay on the Pi.",
   "author": "airthings-air-quality",
   "license": "MIT",
-  "minAppVersion": "1.16.0",
+  "minAppVersion": "1.15.0",
   "moduleType": "airthings-air-quality",
   "category": "Personal",
   "icon": "Wind",
