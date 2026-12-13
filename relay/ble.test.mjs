@@ -86,7 +86,7 @@ describe('mergeReadings', () => {
 });
 
 describe('BleReader', () => {
-  function fakeBluez({ failConnect = new Set() } = {}) {
+  function fakeBluez({ failConnect = new Set(), failOnce = new Set(), silent = new Set() } = {}) {
     const md = (serial) => { const b = Buffer.alloc(6); b.writeUInt32LE(serial, 0); return { [MANUFACTURER_ID]: { signature: 'ay', value: b } }; };
     const log = [];
     const objs = [
@@ -103,9 +103,11 @@ describe('BleReader', () => {
         startDiscovery: async () => log.push('scan'),
         stopDiscovery: async () => log.push('stop'),
         objects: async () => objs,
-        connect: async (p) => { log.push(`connect ${p}`); if (failConnect.has(p)) throw new Error('le-connection-abort-by-local'); },
+        connect: async (p) => { log.push(`connect ${p}`); if (failConnect.has(p)) throw new Error('le-connection-abort-by-local');
+          if (failOnce.delete(p)) throw Object.assign(new Error(), { type: 'org.bluez.Error.Failed', text: 'le-connection-abort-by-local' }); },
         disconnect: async (p) => log.push(`disconnect ${p}`),
         servicesResolved: async () => true,
+        rssi: async (p) => (silent.has(p) ? null : -60),
         read: async (p) => (p.includes('dev_1') ? wavePlusBytes() : waveMiniBytes()),
         close: () => log.push('close'),
       }),
@@ -127,12 +129,28 @@ describe('BleReader', () => {
 
   it('keeps going when one device fails, after one retry', async () => {
     const fb = fakeBluez({ failConnect: new Set(['/org/bluez/hci0/dev_1']) });
-    const r = new BleReader({ open: fb.open, intervalMs: 300_000, scanMs: 1 });
+    const r = new BleReader({ open: fb.open, intervalMs: 300_000, scanMs: 1, attempts: 3, retryDelayMs: 1 });
     await r.runOnce();
     expect(r.list().map((x) => x.serialNumber)).toEqual(['2920000002']);
-    expect(fb.log.filter((l) => l === 'connect /org/bluez/hci0/dev_1').length).toBe(2);
-    expect(r.status.seen.find((s) => s.address === 'AA')).toMatchObject({ ok: false, error: 'le-connection-abort-by-local' });
+    expect(fb.log.filter((l) => l === 'connect /org/bluez/hci0/dev_1').length).toBe(3);
+    expect(r.status.seen.find((s) => s.address === 'AA')).toMatchObject({ ok: false, error: 'le-connection-abort-by-local (after 3 attempts)' });
   }, 10_000);
+
+  it('succeeds on a later attempt', async () => {
+    const fb = fakeBluez({ failOnce: new Set(['/org/bluez/hci0/dev_1']) });
+    const r = new BleReader({ open: fb.open, intervalMs: 300_000, scanMs: 1, attempts: 3, retryDelayMs: 1 });
+    await r.runOnce();
+    expect(r.list().length).toBe(2);
+    expect(fb.log.filter((l) => l === 'connect /org/bluez/hci0/dev_1').length).toBe(2);
+  });
+
+  it('does not connect to a device that stopped advertising', async () => {
+    const fb = fakeBluez({ silent: new Set(['/org/bluez/hci0/dev_2']) });
+    const r = new BleReader({ open: fb.open, intervalMs: 300_000, scanMs: 1, attempts: 2, retryDelayMs: 1 });
+    await r.runOnce();
+    expect(fb.log).not.toContain('connect /org/bluez/hci0/dev_2');
+    expect(r.status.seen.find((s) => s.address === 'BB').error).toMatch(/not advertising.*after 2 attempts/);
+  });
 
   it('reports a missing adapter without throwing', async () => {
     const r = new BleReader({ open: async () => { throw new Error('ENOENT'); }, intervalMs: 300_000, scanMs: 1 });

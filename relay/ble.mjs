@@ -148,6 +148,11 @@ export async function openBluez(adapterName) {
     async disconnect(path) {
       await (await iface(path, 'org.bluez.Device1')).Disconnect().catch(() => {});
     },
+    /** RSSI of the device's latest advertisement; BlueZ clears it when discovery stops. */
+    async rssi(path) {
+      const p = await iface(path, 'org.freedesktop.DBus.Properties');
+      return (await p.Get('org.bluez.Device1', 'RSSI').catch(() => null))?.value ?? null;
+    },
     async servicesResolved(path) {
       const p = await iface(path, 'org.freedesktop.DBus.Properties');
       return (await p.Get('org.bluez.Device1', 'ServicesResolved')).value === true;
@@ -173,8 +178,10 @@ export class BleReader {
    * @param {object} opts
    * @param {() => Promise<object>} opts.open  returns a BlueZ wrapper (see openBluez)
    */
-  constructor({ open, intervalMs, scanMs = 10_000, connectMs = 20_000, log = () => {} }) {
+  constructor({ open, intervalMs, scanMs = 10_000, connectMs = 20_000, attempts = 5, retryDelayMs = 2000, log = () => {} }) {
     this.open = open;
+    this.attempts = attempts;
+    this.retryDelayMs = retryDelayMs;
     this.intervalMs = intervalMs;
     this.scanMs = scanMs;
     this.connectMs = connectMs;
@@ -219,9 +226,9 @@ export class BleReader {
       if (!(await bz.powered())) throw new Error('Bluetooth adapter is off (bluetoothctl power on)');
       await bz.startDiscovery();
       await sleep(this.scanMs);
+      const objs = await bz.objects(); // while scanning, so RSSI is still known
       await bz.stopDiscovery();
 
-      const objs = await bz.objects();
       for (const o of objs) {
         const serial = airthingsSerial(o.device);
         if (!serial) continue;
@@ -250,11 +257,23 @@ export class BleReader {
     }
   }
 
+  // Battery devices advertise rarely, and BlueZ aborts an LE connect it cannot
+  // complete in time ("le-connection-abort-by-local"). So before each attempt,
+  // scan until the device has just advertised, then connect right away. Every
+  // other attempt keeps scanning during the connect, which some adapters need.
   async #readDevice(bz, devicePath) {
     let lastErr;
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    for (let attempt = 1; attempt <= this.attempts; attempt++) {
       try {
+        await bz.startDiscovery();
+        const seenBy = Date.now() + this.scanMs * 1.5;
+        while ((await bz.rssi(devicePath)) === null) {
+          if (Date.now() > seenBy) throw new Error('not advertising (out of range?)');
+          await sleep(200);
+        }
+        if (attempt % 2 === 1) await bz.stopDiscovery();
         await withTimeout(bz.connect(devicePath), this.connectMs, 'connect');
+        await bz.stopDiscovery();
         const until = Date.now() + this.connectMs;
         while (!(await bz.servicesResolved(devicePath))) {
           if (Date.now() > until) throw new Error('services not resolved');
@@ -269,11 +288,14 @@ export class BleReader {
         return sensors;
       } catch (e) {
         lastErr = e;
-        await sleep(1000);
+        await bz.stopDiscovery();
+        await bz.disconnect(devicePath);
+        if (attempt < this.attempts) await sleep(this.retryDelayMs);
+        continue;
       } finally {
         await bz.disconnect(devicePath);
       }
     }
-    throw lastErr;
+    throw this.attempts > 1 ? new Error(`${errText(lastErr)} (after ${this.attempts} attempts)`) : lastErr;
   }
 }
