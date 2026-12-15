@@ -14,11 +14,12 @@ import {
   deviceStateKey,
   _resetCache,
   FetchError,
-  SNAPSHOT_PATH,
+  API_URL,
+  SLOW_CACHE_MS,
 } from './airthings';
 
 // Shapes follow the Airthings Consumer API (GET /devices and /sensors?unit=metric),
-// as the relay passes them through.
+// as the Home Screens proxy passes them through.
 const NOW = Date.parse('2026-12-11T13:00:00Z');
 const devices = [
   { serialNumber: '2930000001', name: 'Kælder', type: 'WAVE_PLUS', home: 'Hjem', sensors: ['radonShortTermAvg', 'temp', 'humidity', 'pressure', 'co2', 'voc'] },
@@ -146,9 +147,8 @@ describe('selection and summary', () => {
   });
 
   it('reads settings with sane limits', () => {
-    expect(readSettings({})).toEqual({ relayUrl: 'http://127.0.0.1:8788', pollSeconds: 300, staleMinutes: 180 });
-    expect(readSettings({ relayUrl: 'http://127.0.0.1:9000/', pollSeconds: 5, staleMinutes: 30 })).toEqual({
-      relayUrl: 'http://127.0.0.1:9000',
+    expect(readSettings({})).toEqual({ pollSeconds: 300, staleMinutes: 180 });
+    expect(readSettings({ pollSeconds: 5, staleMinutes: 30 })).toEqual({
       pollSeconds: 60,
       staleMinutes: 30,
     });
@@ -166,46 +166,79 @@ function sdk(impl: (opts: any) => Promise<Response>) {
   return (globalThis as any).window.__HS_SDK__.pluginFetch as ReturnType<typeof vi.fn>;
 }
 
+/** The three Airthings answers a snapshot is made of. */
+function airthings(opts: { url: string }): Response {
+  if (opts.url === API_URL + '/accounts') return json({ accounts: [{ id: 'acct 1' }] });
+  if (opts.url === API_URL + '/accounts/acct%201/devices') return json({ devices });
+  if (opts.url === API_URL + '/accounts/acct%201/sensors?unit=metric&pageNumber=1') {
+    return json({ results: sensors.slice(0, 2), hasNext: true, totalPages: 2 });
+  }
+  if (opts.url === API_URL + '/accounts/acct%201/sensors?unit=metric&pageNumber=2') {
+    return json({ results: sensors.slice(2), hasNext: false, totalPages: 2 });
+  }
+  return json({ error: 'unexpected ' + opts.url }, 404);
+}
+
 describe('getSnapshot', () => {
   beforeEach(() => _resetCache());
-  const settings = { relayUrl: 'http://127.0.0.1:8788', pollSeconds: 300, staleMinutes: 180 };
+  const settings = { pollSeconds: 300, staleMinutes: 180 };
 
-  it('calls the relay with both secrets injected server-side', async () => {
-    const f = sdk(async () => json(payload));
+  it('asks Airthings for the account, the devices and every page of readings', async () => {
+    const f = sdk(async (opts) => airthings(opts));
     const snap = await getSnapshot(settings, 1000);
     expect(snap.devices).toHaveLength(4);
-    const opts = f.mock.calls[0][1];
-    expect(opts.url).toBe('http://127.0.0.1:8788' + SNAPSHOT_PATH);
-    expect(opts.secretInjections.header).toEqual({
-      'X-Airthings-Client-Id': '{{client_id}}',
-      'X-Airthings-Client-Secret': '{{client_secret}}',
-    });
-    expect(opts.cacheTtlMs).toBe(299500);
+    expect(snap.devices.find((d) => d.name === 'Soveværelse')?.readings).toHaveLength(3);
+    const calls = f.mock.calls.map((c) => c[1]);
+    expect(calls.map((c) => c.url.slice(API_URL.length))).toEqual([
+      '/accounts',
+      '/accounts/acct%201/devices',
+      '/accounts/acct%201/sensors?unit=metric&pageNumber=1',
+      '/accounts/acct%201/sensors?unit=metric&pageNumber=2',
+    ]);
+    // The hub adds the token itself: the plugin sends no secret of its own.
+    for (const c of calls) expect(c.secretInjections).toBeUndefined();
+    expect(calls.map((c) => c.cacheTtlMs)).toEqual([SLOW_CACHE_MS, SLOW_CACHE_MS, 299500, 299500]);
+  });
+
+  it('asks for the account only once', async () => {
+    const f = sdk(async (opts) => airthings(opts));
+    await getSnapshot(settings, 0);
+    await getSnapshot(settings, 0);
+    expect(f.mock.calls.filter((c) => c[1].url === API_URL + '/accounts')).toHaveLength(1);
+  });
+
+  it('shows a device that has readings but is not in the device list yet', async () => {
+    sdk(async (opts) =>
+      opts.url.endsWith('/devices') ? json({ devices: devices.slice(1) }) : airthings(opts),
+    );
+    const snap = await getSnapshot(settings, 0);
+    expect(snap.devices.find((d) => d.serial === '2930000001')?.name).toBe('2930000001');
   });
 
   it('shares one request between concurrent callers and reuses a fresh snapshot', async () => {
-    const f = sdk(async () => json(payload));
+    const f = sdk(async (opts) => airthings(opts));
     await Promise.all([getSnapshot(settings, 1000), getSnapshot(settings, 1000)]);
     await getSnapshot(settings, 60000);
-    expect(f).toHaveBeenCalledTimes(1);
+    expect(f).toHaveBeenCalledTimes(4);
   });
 
   it('classifies errors', async () => {
-    const cases: [Response, string][] = [
-      [json({ error: 'rejected', kind: 'auth', source: 'relay' }, 401), 'auth'],
-      [json({ error: 'missing', kind: 'missing', source: 'relay' }, 401), 'missing'],
-      [json({ error: 'slow down', kind: 'rateLimit', source: 'relay' }, 429), 'rateLimit'],
-      [json({ error: 'Cannot reach Airthings', kind: 'upstream', source: 'relay' }, 502), 'upstream'],
-      [json({ error: 'Plugin proxy request failed' }, 500), 'proxyFailed'],
-      [json({ error: 'Upstream domain not in plugin allowedDomains' }, 403), 'proxy'],
-      [new Response('<html>', { status: 200 }), 'format'],
+    const cases: [() => Response, string][] = [
+      [() => json({ error: 'auth_expired', message: 'Plugin authentication expired. Reconnect in the module settings.' }, 401), 'auth'],
+      [() => json({ error: 'upstream_unavailable', message: "Couldn't renew the sign-in right now." }, 503), 'upstream'],
+      [() => json({ message: 'Too Many Requests' }, 429), 'rateLimit'],
+      [() => json({ message: 'Internal error' }, 502), 'upstream'],
+      [() => json({ error: 'Plugin proxy request failed' }, 500), 'proxyFailed'],
+      [() => json({ error: 'Upstream domain not in plugin allowedDomains' }, 403), 'proxy'],
+      [() => new Response('<html>', { status: 200 }), 'format'],
+      [() => json({ accounts: [] }), 'format'],
     ];
     for (const [res, kind] of cases) {
       _resetCache();
-      sdk(async () => res);
+      sdk(async () => res());
       const err = await getSnapshot(settings, 0).catch((e) => e);
       expect(err).toBeInstanceOf(FetchError);
-      expect((err as FetchError).kind, `${res.status}`).toBe(kind);
+      expect((err as FetchError).kind, kind).toBe(kind);
     }
   });
 });
