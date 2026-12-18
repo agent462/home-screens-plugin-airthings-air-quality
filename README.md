@@ -9,12 +9,12 @@ Translations: English and Danish (dansk).
 ## How it works
 
 ```
-Display ─▶ Home Screens proxy (hub) ─▶ airthings-relay (127.0.0.1:8788) ─▶ Airthings Consumer API (cloud)
+Display ─▶ Home Screens proxy (hub) ─▶ Airthings Consumer API (cloud)
 ```
 
-The Airthings API needs an OAuth login (client credentials, Basic auth with base64 of "id:secret"). The Home Screens proxy can only paste a secret into a header as it is, so it cannot do that login. The bundled relay does it, keeps the token in memory, and returns devices and latest readings in one call.
+The Airthings API needs an OAuth login (client credentials). Home Screens does that login itself on the hub, with the client ID and secret you save for the plugin, keeps the token there and adds it to every request. Nothing extra has to be installed, and it works the same on a Raspberry Pi and in Docker.
 
-The relay stores no secrets. It receives the client ID and secret from the Home Screens proxy on every request and only allows reading. It is a single dependency-free Node.js file, run as a hardened systemd service.
+The display never sees the client ID, the secret or the token.
 
 ### Without an Airthings Hub
 
@@ -26,37 +26,18 @@ Radon from the Wave Plus is a short-term average (24 h), so it moves slowly anyw
 
 Go to https://consumer-api-doc.airthings.com/dashboard, sign in with your Airthings account, and create an API client. Copy the **Client ID** and **Client Secret**.
 
-## 2. Install the relay on the hub
+## 2. Install the plugin
 
-The relay must run on the Pi that runs the Home Screens server (the hub). It can run next to unifi-relay (that one uses port 8787, this one 8788).
-
-```bash
-# from your computer
-scp -r relay pi@<pi-ip>:~/airthings-relay
-
-# on the Pi
-cd ~/airthings-relay
-chmod +x install-relay.sh
-sudo ./install-relay.sh
-```
-
-To check that it works:
-
-```bash
-curl -s -H 'X-Airthings-Client-Id: ID' -H 'X-Airthings-Client-Secret: SECRET' http://127.0.0.1:8788/v1/snapshot
-```
-
-You should see your devices and a `sensors` list with readings.
-
-## 3. Install the plugin
-
-In the Home Screens editor, open **Plugins → Browse → Install from file…** and choose `plugin.tar.gz`. Download the latest `plugin.tar.gz` from the [Releases page](https://github.com/aoedk/home-screens-plugin-airthings-air-quality/releases/latest).
+In the Home Screens editor, open **Plugins → Browse**, find **Airthings Air Quality** and press **Install**.
 
 1. Paste the Client ID and Client Secret into the plugin's **Secrets**.
-2. Drag the **Airthings Air Quality** module onto a screen.
-3. Optional: under **Installed → Plugin settings**, change the relay URL, the refresh interval (default 5 min) and the stale limit.
+2. Press **Connect** in the plugin's connection panel. Home Screens signs in to Airthings and renews the sign-in by itself from then on.
+3. Drag the **Airthings Air Quality** module onto a screen.
+4. Optional: under **Installed → Plugin settings**, change the refresh interval (default 5 min) and the stale limit.
 
-Airthings allows about 120 API calls per hour. The relay caches readings for 60 s and the device list for an hour, so even a 1-minute refresh stays well under the limit.
+Airthings allows about 120 API calls per hour. The plugin asks for the device list once an hour and for the readings once per refresh, so even a 1-minute refresh stays well under the limit. A device you add shows under its serial number until the device list is next read.
+
+Upgrading from 1.0: the relay is no longer used. After updating the plugin, press **Connect** once, then remove the relay with `sudo systemctl disable --now airthings-relay && sudo rm -rf /opt/airthings-relay /etc/airthings-relay.env /etc/systemd/system/airthings-relay.service`.
 
 ### Module options
 
@@ -80,7 +61,7 @@ Airthings allows about 120 API calls per hour. The relay caches readings for 60 
 | Mold risk (0–10) | 0–2 | 3–4 | ≥ 5 |
 | PM2.5 / PM1 (µg/m³) | < 10 | 10–24 | ≥ 25 |
 
-## 4. Conditions
+## 3. Conditions
 
 | Key | Values |
 |---|---|
@@ -101,18 +82,16 @@ If readings cannot be fetched, `status` becomes `problem` and the other keys are
 
 | Message on the display | Cause |
 |---|---|
-| "Is airthings-relay running on the Pi, and are the client ID and secret saved in the plugin?" | The relay is not running (`systemctl status airthings-relay`), or a secret is not saved |
-| "Airthings rejected the client ID or secret" | Wrong ID/secret, or the API client was deleted |
+| "Not connected to Airthings" | Connect has not been pressed yet, the ID or secret is wrong, or the API client was deleted. Save both secrets and press Connect |
 | "Airthings rate limit reached" | Raise the refresh interval |
+| "Cannot reach Airthings" | Airthings or the internet connection is down. The plugin tries again on the next refresh |
 | "No update since …" | Normal without a hub. Open the Airthings app near the devices |
-
-Relay logs: `journalctl -u airthings-relay -f`
 
 ## Development
 
 ```bash
 npm ci
-npm test          # data layer, translations, and the relay against a fake Airthings API
+npm test          # data layer and translations
 npm run build     # dist/bundle.js
 npm run dev       # serve for the editor's Developer tab
 ```

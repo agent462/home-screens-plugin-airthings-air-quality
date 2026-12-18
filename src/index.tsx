@@ -79,7 +79,7 @@ interface LiveData {
 }
 
 function useLiveDevices(): LiveData {
-  const { relayUrl, pollSeconds, staleMinutes } = getSettings();
+  const { pollSeconds, staleMinutes } = getSettings();
   const initial = lastSnapshot();
   const [state, setState] = React.useState<Pick<LiveData, 'devices' | 'lastOk' | 'error'>>({
     devices: initial?.devices ?? null,
@@ -90,7 +90,7 @@ function useLiveDevices(): LiveData {
 
   React.useEffect(() => {
     let cancelled = false;
-    const s = { relayUrl, pollSeconds, staleMinutes };
+    const s = { pollSeconds, staleMinutes };
     async function poll() {
       try {
         const snap = await getSnapshot(s, pollSeconds * 1000 - 250);
@@ -108,7 +108,7 @@ function useLiveDevices(): LiveData {
       cancelled = true;
       clearInterval(id);
     };
-  }, [relayUrl, pollSeconds, staleMinutes]);
+  }, [pollSeconds, staleMinutes]);
 
   // Keep "12 min ago" moving even if nothing else changes.
   React.useEffect(() => {
@@ -123,8 +123,6 @@ function errorText(err: FetchError): string {
   switch (err.kind) {
     case 'auth':
       return tr('errAuth');
-    case 'missing':
-      return tr('errMissing');
     case 'rateLimit':
       return tr('errRateLimit');
     case 'upstream':
@@ -387,7 +385,7 @@ export function StateProvider({ demandedKeys, settings }: StateProviderProps) {
   const prevKeys = React.useRef<string[]>([]);
   const outageSince = React.useRef<number | null>(null);
   const s = readSettings(settings);
-  const { relayUrl, pollSeconds, staleMinutes } = s;
+  const { pollSeconds, staleMinutes } = s;
 
   React.useEffect(() => {
     if (demandedKeys.length === 0) return;
@@ -396,7 +394,7 @@ export function StateProvider({ demandedKeys, settings }: StateProviderProps) {
 
     async function poll() {
       try {
-        const snap = await getSnapshot({ relayUrl, pollSeconds, staleMinutes }, pollSeconds * 1000 - 250);
+        const snap = await getSnapshot({ pollSeconds, staleMinutes }, pollSeconds * 1000 - 250);
         if (cancelled) return;
         const values = computeState(snap.devices, Date.now(), staleMinutes);
         for (const key of demandedKeys) {
@@ -427,7 +425,7 @@ export function StateProvider({ demandedKeys, settings }: StateProviderProps) {
       cancelled = true;
       clearInterval(id);
     };
-  }, [demandedKeys, relayUrl, pollSeconds, staleMinutes]);
+  }, [demandedKeys, pollSeconds, staleMinutes]);
 
   React.useEffect(() => {
     const removed = prevKeys.current.filter((k) => !demandedKeys.includes(k));

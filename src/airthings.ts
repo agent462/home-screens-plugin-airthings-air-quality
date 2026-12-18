@@ -1,12 +1,14 @@
 // Data layer: fetches devices and latest readings from the Airthings Consumer
-// API through airthings-relay on the hub (via the Home Screens proxy),
-// normalizes them, rates each reading, and derives the shared summary.
+// API through the Home Screens proxy, which signs in with the saved client ID
+// and secret and adds the token itself. Normalizes the answers, rates each
+// reading, and derives the shared summary.
 // No React in here, so it can be unit-tested on its own.
 
 export const PLUGIN_ID = 'airthings-air-quality';
-export const SNAPSHOT_PATH = '/v1/snapshot';
-
-export const DEFAULT_RELAY_URL = 'http://127.0.0.1:8788';
+export const API_URL = 'https://consumer-api.airthings.com/v1';
+/** The proxy caches a GET for at most an hour. Accounts and the device list rarely change. */
+export const SLOW_CACHE_MS = 60 * 60 * 1000;
+const MAX_PAGES = 20;
 /** Without an Airthings Hub, new readings only arrive when the phone app syncs
  *  over Bluetooth, so polling often gains nothing. The API allows ~120 calls/h. */
 export const DEFAULT_POLL_SECONDS = 300;
@@ -129,7 +131,11 @@ function normalizeReadings(raw: unknown): Reading[] {
   return out.sort((a, b) => READING_TYPES.indexOf(a.type) - READING_TYPES.indexOf(b.type));
 }
 
-/** Joins the relay's { devices, sensors } into one list of devices. */
+/**
+ * Joins { devices, sensors } into one list of devices. A device that has
+ * readings but is not in the (hour-old) device list yet is shown by its
+ * serial number until the list catches up.
+ */
 export function normalizeSnapshot(payload: unknown): Device[] {
   if (!payload || typeof payload !== 'object') throw new Error('not a snapshot');
   const p = payload as { devices?: unknown; sensors?: unknown };
@@ -159,6 +165,19 @@ export function normalizeSnapshot(payload: unknown): Device[] {
       batteryPct: typeof s.batteryPercentage === 'number' ? s.batteryPercentage : null,
       level: worstLevel(readings),
     });
+    bySerial.delete(serial);
+  }
+  for (const [serial, s] of bySerial) {
+    const readings = normalizeReadings(s.sensors);
+    out.push({
+      serial,
+      name: serial,
+      model: null,
+      readings,
+      recordedAt: toEpochMs(s.recorded),
+      batteryPct: typeof s.batteryPercentage === 'number' ? s.batteryPercentage : null,
+      level: worstLevel(readings),
+    });
   }
   return out;
 }
@@ -166,19 +185,17 @@ export function normalizeSnapshot(payload: unknown): Device[] {
 // ─── Settings ────────────────────────────────────────────────────────────────
 
 export interface PluginSettings {
-  relayUrl: string;
   pollSeconds: number;
   staleMinutes: number;
 }
 
 export function readSettings(raw: Record<string, unknown> | undefined | null): PluginSettings {
   const r = raw ?? {};
-  const relay = typeof r.relayUrl === 'string' && r.relayUrl.trim() ? r.relayUrl.trim() : DEFAULT_RELAY_URL;
   const pollRaw = Number(r.pollSeconds);
   const poll = Number.isFinite(pollRaw) && pollRaw > 0 ? Math.max(MIN_POLL_SECONDS, pollRaw) : DEFAULT_POLL_SECONDS;
   const staleRaw = Number(r.staleMinutes);
   const stale = Number.isFinite(staleRaw) && staleRaw > 0 ? staleRaw : DEFAULT_STALE_MINUTES;
-  return { relayUrl: relay.replace(/\/+$/, ''), pollSeconds: poll, staleMinutes: stale };
+  return { pollSeconds: poll, staleMinutes: stale };
 }
 
 export function getSettings(): PluginSettings {
@@ -284,7 +301,7 @@ export function computeState(all: Device[], now: number, staleMinutes: number): 
 
 // ─── Fetching (shared, deduplicated) ─────────────────────────────────────────
 
-export type FetchErrorKind = 'auth' | 'missing' | 'rateLimit' | 'upstream' | 'proxy' | 'proxyFailed' | 'network' | 'format';
+export type FetchErrorKind = 'auth' | 'rateLimit' | 'upstream' | 'proxy' | 'proxyFailed' | 'network' | 'format';
 
 export class FetchError extends Error {
   constructor(message: string, public readonly kind: FetchErrorKind, public readonly status?: number) {
@@ -299,20 +316,20 @@ export interface Snapshot {
 
 let last: Snapshot | null = null;
 let inflight: Promise<Snapshot> | null = null;
-let inflightKey = '';
+let accountId: string | null = null;
 
 /** Exposed for tests. */
 export function _resetCache(): void {
   last = null;
   inflight = null;
-  inflightKey = '';
+  accountId = null;
 }
 
 export function lastSnapshot(): Snapshot | null {
   return last;
 }
 
-async function readError(res: Response): Promise<{ msg: string; fromRelay: boolean; kind: string | null }> {
+async function readError(res: Response): Promise<{ msg: string; code: string | null }> {
   let text = '';
   try {
     text = await res.text();
@@ -321,60 +338,79 @@ async function readError(res: Response): Promise<{ msg: string; fromRelay: boole
   }
   try {
     const j = JSON.parse(text) as Record<string, unknown>;
-    const msg = j.error ?? j.message ?? j.err;
+    const msg = j.message ?? j.error_description ?? j.error ?? j.err;
     return {
       msg: typeof msg === 'string' && msg ? msg : res.statusText || `HTTP ${res.status}`,
-      fromRelay: j.source === 'relay',
-      kind: typeof j.kind === 'string' ? j.kind : null,
+      code: typeof j.error === 'string' ? j.error : null,
     };
   } catch {
-    return { msg: text.slice(0, 200) || res.statusText || `HTTP ${res.status}`, fromRelay: false, kind: null };
+    return { msg: text.slice(0, 200) || res.statusText || `HTTP ${res.status}`, code: null };
   }
 }
 
-async function doFetch(settings: PluginSettings): Promise<Snapshot> {
+/** One GET to the Airthings API. Home Screens adds the token on the hub. */
+async function apiGet(path: string, cacheTtlMs: number): Promise<unknown> {
   const sdk = window.__HS_SDK__;
   if (!sdk?.pluginFetch) throw new FetchError('Home Screens SDK not ready yet', 'network');
 
   let res: Response;
   try {
     res = await sdk.pluginFetch(PLUGIN_ID, {
-      url: settings.relayUrl + SNAPSHOT_PATH,
+      url: API_URL + path,
       method: 'GET',
       headers: { Accept: 'application/json' },
-      secretInjections: {
-        header: { 'X-Airthings-Client-Id': '{{client_id}}', 'X-Airthings-Client-Secret': '{{client_secret}}' },
-      },
       // Server-side cache shared by every module and the state provider.
-      cacheTtlMs: Math.max(1000, settings.pollSeconds * 1000 - 500),
+      cacheTtlMs,
     });
   } catch (e) {
     throw new FetchError(e instanceof Error ? e.message : 'request failed', 'network');
   }
 
   if (!res.ok) {
-    const { msg, fromRelay, kind } = await readError(res);
-    // The Home Screens proxy answers 500 "Plugin proxy request failed" both when
-    // a secret isn't saved and when nothing listens on the relay URL.
+    const { msg, code } = await readError(res);
+    // 401: the plugin is not connected yet, or Airthings turned the client ID
+    // or secret away. Either way the fix is Connect in the editor.
+    if (res.status === 401 || code === 'auth_expired') throw new FetchError(msg, 'auth', res.status);
+    if (res.status === 429) throw new FetchError(msg, 'rateLimit', res.status);
     if (res.status === 500 && /plugin proxy request failed/i.test(msg)) throw new FetchError(msg, 'proxyFailed', res.status);
-    if (fromRelay) {
-      if (kind === 'missing') throw new FetchError(msg, 'missing', res.status);
-      if (kind === 'auth') throw new FetchError(msg, 'auth', res.status);
-      if (kind === 'rateLimit' || res.status === 429) throw new FetchError(msg, 'rateLimit', res.status);
-      throw new FetchError(msg, 'upstream', res.status);
-    }
-    throw new FetchError(msg, 'proxy', res.status);
+    // Home Screens could not renew the sign-in right now; the next poll tries again.
+    if (code === 'upstream_unavailable' || res.status >= 500) throw new FetchError(msg, 'upstream', res.status);
+    if (res.status === 403) throw new FetchError(msg, 'proxy', res.status);
+    throw new FetchError(msg, 'upstream', res.status);
   }
 
-  let json: unknown;
   try {
-    json = await res.json();
+    return await res.json();
   } catch {
     throw new FetchError('response was not valid JSON', 'format');
   }
+}
+
+async function doFetch(settings: PluginSettings): Promise<Snapshot> {
+  if (!accountId) {
+    const a = (await apiGet('/accounts', SLOW_CACHE_MS)) as { accounts?: Array<{ id?: unknown }> } | null;
+    const id = a?.accounts?.[0]?.id;
+    if (typeof id !== 'string' || !id) throw new FetchError('no Airthings account for this API client', 'format');
+    accountId = id;
+  }
+  const base = `/accounts/${encodeURIComponent(accountId)}`;
+  const pollTtl = Math.max(1000, settings.pollSeconds * 1000 - 500);
+
+  // Airthings allows about 120 calls an hour: the device list is asked for
+  // once an hour, the readings once per refresh.
+  const d = (await apiGet(`${base}/devices`, SLOW_CACHE_MS)) as { devices?: unknown } | null;
+  const sensors: unknown[] = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const s = (await apiGet(`${base}/sensors?unit=metric&pageNumber=${page}`, pollTtl)) as
+      | { results?: unknown; hasNext?: unknown }
+      | null;
+    if (Array.isArray(s?.results)) sensors.push(...s.results);
+    if (!s?.hasNext) break;
+  }
+
   let devices: Device[];
   try {
-    devices = normalizeSnapshot(json);
+    devices = normalizeSnapshot({ devices: d?.devices, sensors });
   } catch (e) {
     throw new FetchError(e instanceof Error ? e.message : 'unexpected response', 'format');
   }
@@ -386,15 +422,13 @@ async function doFetch(settings: PluginSettings): Promise<Snapshot> {
  * between every caller (display modules + state provider).
  */
 export async function getSnapshot(settings: PluginSettings, maxAgeMs: number): Promise<Snapshot> {
-  const key = settings.relayUrl;
-  if (last && inflightKey === key && Date.now() - last.at < maxAgeMs) return last;
-  if (inflight && inflightKey === key) return inflight;
-  inflightKey = key;
+  if (last && Date.now() - last.at < maxAgeMs) return last;
+  if (inflight) return inflight;
   const p = doFetch(settings);
   inflight = p;
   try {
     const snap = await p;
-    if (inflightKey === key) last = snap;
+    last = snap;
     return snap;
   } finally {
     if (inflight === p) inflight = null;

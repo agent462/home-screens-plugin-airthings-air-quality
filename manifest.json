@@ -1,9 +1,9 @@
 {
   "id": "airthings-air-quality",
   "name": "Airthings Air Quality",
-  "version": "1.0.1",
-  "description": "Shows radon, CO₂, VOC, temperature, humidity and mold risk from Airthings monitors (Wave Plus, Wave Mini and others), rated good/fair/poor, with a shared 'poor air somewhere' state for conditions. Reads the official Airthings Consumer API through a small relay on the Pi.",
-  "author": "airthings-air-quality",
+  "version": "1.1.0",
+  "description": "Shows radon, CO₂, VOC, temperature, humidity and mold risk from Airthings monitors (Wave Plus, Wave Mini and others), rated good/fair/poor, with a shared 'poor air somewhere' state for conditions. Reads the official Airthings Consumer API.",
+  "author": "aoedk",
   "license": "MIT",
   "minAppVersion": "1.15.0",
   "moduleType": "airthings-air-quality",
@@ -92,14 +92,6 @@
   "settingsSchema": {
     "type": "object",
     "properties": {
-      "relayUrl": {
-        "type": "string",
-        "title": "Relay URL",
-        "description": "Address of airthings-relay on the hub. Default: http://127.0.0.1:8788",
-        "ui:widget": "text",
-        "ui:placeholder": "http://127.0.0.1:8788",
-        "default": "http://127.0.0.1:8788"
-      },
       "pollSeconds": {
         "type": "number",
         "title": "Refresh every (seconds)",
@@ -137,14 +129,26 @@
       "placeholder": "Paste the Client Secret"
     }
   ],
+  "auth": {
+    "type": "oauth2",
+    "flow": "client_credentials",
+    "tokenUrl": "https://accounts-api.airthings.com/v1/token",
+    "scopes": ["read:device:current_values"],
+    "clientAuthentication": "header",
+    "tokenPlacement": "header",
+    "tokenTargetDomains": ["consumer-api.airthings.com"],
+    "secrets": {
+      "clientId": "client_id",
+      "clientSecret": "client_secret"
+    }
+  },
   "allowedDomains": [
-    "127.0.0.1",
-    "localhost"
+    "consumer-api.airthings.com"
   ],
   "permissions": [
     "network",
     "secrets",
-    "localNetwork"
+    "oauth"
   ],
   "translations": {
     "en-US": "translations/en-US.json",
